@@ -2,20 +2,18 @@
 
 use std::array;
 
+use clatter::Simplex3d;
+use fearless_simd::SimdFloat;
+use fearless_simd::{Simd, SimdBase};
 use rand::{RngExt, SeedableRng};
 use rand_distr::StandardNormal;
 use rand_distr::Uniform;
 use rand_pcg::Pcg64Mcg;
-use simdeez::Simd;
-use simdeez::avx2::*;
-use simdeez::scalar::*;
-use simdeez::sse2::*;
-use simdeez::sse41::*;
-use simdnoise::simplex::simplex_3d;
 
 /// Parameters defining a starfield
 #[derive(Debug, Clone)]
 pub struct Starfield {
+    level: fearless_simd::Level,
     count: usize,
     seed: [u8; 16],
     irradiance_frequency: f32,
@@ -25,6 +23,7 @@ pub struct Starfield {
 impl Starfield {
     pub fn new() -> Self {
         Self {
+            level: fearless_simd::Level::new(),
             count: 20_000,
             irradiance_frequency: 10.0,
             expected_mean_irradiance: 1.0,
@@ -71,7 +70,8 @@ impl Starfield {
         let mut block = [([0.0; 3], 0.0); BLOCK_SIZE - 1].into_iter();
         block.nth(BLOCK_SIZE - 1); // Make block empty
         StarIter {
-            noise_seed: rng.random(),
+            level: self.level,
+            noise: rng.random(),
             rng,
             irradiance_frequency: self.irradiance_frequency,
             // * 2 to account for the simplex attenuation, * 2 to account for the uniform
@@ -101,8 +101,9 @@ pub struct Star {
 }
 
 pub struct StarIter {
+    level: fearless_simd::Level,
     rng: Pcg64Mcg,
-    noise_seed: i32,
+    noise: Simplex3d,
     irradiance_frequency: f32,
     irradiance: Uniform<f32>,
     remaining: usize,
@@ -122,14 +123,14 @@ impl Iterator for StarIter {
                 let mut z = Block([(); BLOCK_SIZE].map(|()| self.rng.sample(StandardNormal)));
                 let irradiance =
                     Block([(); BLOCK_SIZE].map(|()| self.rng.sample(&self.irradiance)));
-                let samples = normalize_and_sample_runtime_select(
-                    self.noise_seed,
+                let samples = fearless_simd::dispatch!(self.level, simd => normalize_and_sample(simd,
+                    self.noise.clone(),
                     self.irradiance_frequency,
                     &irradiance,
                     &mut x,
                     &mut y,
                     &mut z,
-                );
+                ));
                 let mut i = 0;
                 self.block = [(); BLOCK_SIZE - 1]
                     .map(|()| {
@@ -219,51 +220,49 @@ struct Block([f32; BLOCK_SIZE]);
 
 const BLOCK_SIZE: usize = 128;
 
-simd_runtime_generate!(
-    fn normalize_and_sample(
-        seed: i32,
-        frequency: f32,
-        irradiance: &Block,
-        x: &mut Block,
-        y: &mut Block,
-        z: &mut Block,
-    ) -> Block {
-        unsafe {
-            assert!(BLOCK_SIZE >= S::VF32_WIDTH);
-            let mut out = Block([0.0; BLOCK_SIZE]);
-            for ((((x, y), z), irradiance), out) in
-                x.0.chunks_mut(S::VF32_WIDTH)
-                    .zip(y.0.chunks_mut(S::VF32_WIDTH))
-                    .zip(z.0.chunks_mut(S::VF32_WIDTH))
-                    .zip(irradiance.0.chunks(S::VF32_WIDTH))
-                    .zip(out.0.chunks_mut(S::VF32_WIDTH))
-            {
-                // Normalize
-                let x_reg = S::load_ps(&x[0]);
-                let y_reg = S::load_ps(&y[0]);
-                let z_reg = S::load_ps(&z[0]);
-                let inverse_len =
-                    S::set1_ps(1.0) / S::sqrt_ps(x_reg * x_reg + y_reg * y_reg + z_reg * z_reg);
-                let x_unit = x_reg * inverse_len;
-                let y_unit = y_reg * inverse_len;
-                let z_unit = z_reg * inverse_len;
-                S::store_ps(&mut x[0], x_unit);
-                S::store_ps(&mut y[0], y_unit);
-                S::store_ps(&mut z[0], z_unit);
+fn normalize_and_sample<S: Simd>(
+    simd: S,
+    noise: Simplex3d,
+    frequency: f32,
+    irradiance: &Block,
+    x: &mut Block,
+    y: &mut Block,
+    z: &mut Block,
+) -> Block {
+    assert!(BLOCK_SIZE >= S::f32s::N);
+    let mut out = Block([0.0; BLOCK_SIZE]);
+    for ((((x, y), z), irradiance), out) in
+        x.0.chunks_mut(S::f32s::N)
+            .zip(y.0.chunks_mut(S::f32s::N))
+            .zip(z.0.chunks_mut(S::f32s::N))
+            .zip(irradiance.0.chunks(S::f32s::N))
+            .zip(out.0.chunks_mut(S::f32s::N))
+    {
+        // Normalize
+        let x_reg = S::f32s::from_slice(simd, &x);
+        let y_reg = S::f32s::from_slice(simd, &y);
+        let z_reg = S::f32s::from_slice(simd, &z);
+        // TODO: rsqrt
+        let inverse_len =
+            S::f32s::splat(simd, 1.0) / (x_reg * x_reg + y_reg * y_reg + z_reg * z_reg).sqrt();
+        let x_unit = x_reg * inverse_len;
+        let y_unit = y_reg * inverse_len;
+        let z_unit = z_reg * inverse_len;
+        x_unit.store_slice(x);
+        y_unit.store_slice(y);
+        z_unit.store_slice(z);
 
-                // Sample
-                let freq = S::set1_ps(frequency);
-                let x_scaled = freq * x_unit;
-                let y_scaled = freq * y_unit;
-                let z_scaled = freq * z_unit;
-                let samples = simplex_3d::<S>(x_scaled, y_scaled, z_scaled, seed);
-                let mapped = S::fmadd_ps(S::set1_ps(0.5), samples, S::set1_ps(0.5));
-                S::store_ps(&mut out[0], mapped * S::load_ps(&irradiance[0]))
-            }
-            out
-        }
+        // Sample
+        let freq = S::f32s::splat(simd, frequency);
+        let x_scaled = freq * x_unit;
+        let y_scaled = freq * y_unit;
+        let z_scaled = freq * z_unit;
+        let samples = noise.sample::<S>([x_scaled, y_scaled, z_scaled]).value;
+        let mapped = S::f32s::splat(simd, 0.5).mul_add(samples, 0.5);
+        (mapped * S::f32s::from_slice(simd, irradiance)).store_slice(out);
     }
-);
+    out
+}
 
 #[cfg(test)]
 mod tests {
