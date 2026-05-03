@@ -2,7 +2,7 @@
 
 use std::array;
 
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_distr::StandardNormal;
 use rand_distr::Uniform;
 use rand_pcg::Pcg64Mcg;
