@@ -229,14 +229,14 @@ fn normalize_and_sample<S: Simd>(
     y: &mut Block,
     z: &mut Block,
 ) -> Block {
-    assert!(BLOCK_SIZE >= S::f32s::N);
+    assert!(BLOCK_SIZE >= S::f32s::LEN);
     let mut out = Block([0.0; BLOCK_SIZE]);
     for ((((x, y), z), irradiance), out) in
-        x.0.chunks_mut(S::f32s::N)
-            .zip(y.0.chunks_mut(S::f32s::N))
-            .zip(z.0.chunks_mut(S::f32s::N))
-            .zip(irradiance.0.chunks(S::f32s::N))
-            .zip(out.0.chunks_mut(S::f32s::N))
+        x.0.chunks_mut(S::f32s::LEN)
+            .zip(y.0.chunks_mut(S::f32s::LEN))
+            .zip(z.0.chunks_mut(S::f32s::LEN))
+            .zip(irradiance.0.chunks(S::f32s::LEN))
+            .zip(out.0.chunks_mut(S::f32s::LEN))
     {
         // Normalize
         let x_reg = S::f32s::from_slice(simd, &x);
