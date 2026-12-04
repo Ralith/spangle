@@ -9,5 +9,5 @@ description = "Generate plausible, aesthetically appealing spherical starfields"
 rand = "0.10"
 rand_distr = "0.6"
 rand_pcg = "0.10"
-clatter = { git = "https://github.com/Ralith/clatter", rev = "1684ce317d915f2cd77dfff1736b48bcb5cddd66", features = ["rand"] }
+clatter = { git = "https://github.com/Ralith/clatter", rev = "76cbff4813f082fedb234154e41151030e9c93d0", features = ["rand"] }
 fearless_simd = "1.2.0"
